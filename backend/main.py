@@ -1,5 +1,6 @@
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from datetime import datetime
@@ -304,3 +305,56 @@ async def chat(request: ChatRequest):
     return {
         "reply": response.text or "Sorry, I could not generate a response."
     }
+# DOKO Streaming Chat API
+@app.post("/chat/stream")
+async def chat_stream(request: ChatRequest):
+
+    # Get user message
+    user_message = request.message.strip()
+
+    # Check empty message
+    if not user_message:
+        raise HTTPException(
+            status_code=400,
+            detail="Message cannot be empty"
+        )
+
+    # Prepare conversation history
+    conversation = []
+
+    for item in request.history:
+        conversation.append({
+            "role": item.role,
+            "parts": [{"text": item.content}]
+        })
+
+    # Add current user message
+    conversation.append({
+        "role": "user",
+        "parts": [{"text": user_message}]
+    })
+
+    # Generate streaming response
+    async def generate():
+
+        start_time = time.time()
+
+        async for chunk in await client.aio.models.generate_content_stream(
+            model="gemini-3.5-flash-lite",
+            contents=conversation,
+            config=types.GenerateContentConfig(
+                system_instruction=DOKO_SYSTEM_INSTRUCTION,
+                temperature=0.7
+            )
+        ):
+            if chunk.text:
+                yield chunk.text
+
+        print(
+            f"DOKO Streaming Time: {time.time() - start_time:.2f} seconds"
+        )
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/plain; charset=utf-8"
+    )

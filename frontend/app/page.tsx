@@ -130,26 +130,81 @@ if (!saveUserResponse.ok) {
         const historyData = await historyResponse.json();
         setConversations(historyData.conversations || []);
       }
-      const response = await fetch("http://127.0.0.1:8000/chat", {
-  method: "POST",
-  headers: {
-    "Content-Type": "application/json",
-  },
-  body: JSON.stringify({
-    message: userMessage,
-    history: messages.map((msg) => ({
-      role: msg.role === "assistant" ? "model" : "user",
-      content: msg.content,
-    })),
-  }),
-});
+     // Send request to DOKO Streaming API
+const response = await fetch(
+  "http://127.0.0.1:8000/chat/stream",
+  {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      message: userMessage,
+      history: messages.map((msg) => ({
+        role: msg.role === "assistant" ? "model" : "user",
+        content: msg.content,
+      })),
+    }),
+  }
+);
 
 if (!response.ok) {
   throw new Error(`Server error: ${response.status}`);
 }
 
-const data: { reply: string } = await response.json();
-// Save DOKO Reply to Database
+// Read streaming response
+const reader = response.body?.getReader();
+
+if (!reader) {
+  throw new Error("Streaming response is not available");
+}
+
+const decoder = new TextDecoder();
+
+let assistantReply = "";
+
+// Create an empty assistant message
+setMessages((prev) => [
+  ...prev,
+  {
+    role: "assistant",
+    content: "",
+  },
+]);
+
+// Receive response chunks
+while (true) {
+  const { value, done } = await reader.read();
+
+  if (value) {
+    const chunk = decoder.decode(value, {
+      stream: !done,
+    });
+
+    if (chunk) {
+      assistantReply += chunk;
+
+      setMessages((prev) =>
+        prev.map((msg, index) =>
+          index === prev.length - 1
+            ? {
+                ...msg,
+                content: msg.content + chunk,
+              }
+            : msg
+        )
+      );
+    }
+  }
+
+  if (done) break;
+}
+
+// Save complete assistant response to Database
+if (!assistantReply.trim()) {
+  throw new Error("DOKO returned an empty response");
+}
+
 const saveAssistantResponse = await fetch(
   `http://127.0.0.1:8000/conversations/${activeConversationId}/messages`,
   {
@@ -159,7 +214,7 @@ const saveAssistantResponse = await fetch(
     },
     body: JSON.stringify({
       role: "assistant",
-      content: data.reply,
+      content: assistantReply,
     }),
   }
 );
@@ -167,13 +222,10 @@ const saveAssistantResponse = await fetch(
 if (!saveAssistantResponse.ok) {
   throw new Error("Failed to save DOKO reply");
 }
-setMessages((prev) => [
-  ...prev,
-  {
-    role: "assistant",
-    content: data.reply,
-  },
-]);
+
+if (!saveAssistantResponse.ok) {
+  throw new Error("Failed to save DOKO reply");
+}
     } catch (error) {
       console.error("DOKO API Error:", error);
 
