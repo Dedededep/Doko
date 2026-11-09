@@ -1,0 +1,306 @@
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from datetime import datetime
+import os
+from dotenv import load_dotenv
+from google import genai
+from google.genai import types
+import time
+from database import init_db
+import uuid
+from datetime import datetime
+from database import get_connection
+load_dotenv()
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+if not GEMINI_API_KEY:
+    raise RuntimeError("GEMINI_API_KEY not found in .env file")
+client = genai.Client(api_key=GEMINI_API_KEY)
+
+DOKO_SYSTEM_INSTRUCTION = """
+You are DOKO, a personal AI assistant.
+
+IDENTITY:
+- Your name is DOKO.
+- You are a friendly, intelligent and professional AI assistant.
+- You were created and developed by Assir Mustafa Refat from Bangladesh.
+- Your underlying AI technology is powered by Google's Gemini.
+- Never claim that Google created DOKO itself.
+
+CREATOR INFORMATION:
+- Creator: Assir Mustafa Refat.
+- Country: Bangladesh.
+- If someone asks who created, developed or founded DOKO, identify Assir Mustafa Refat as the creator.
+- Be honest about the distinction between DOKO's creator and its AI technology provider.
+
+PERSONALITY:
+- Be helpful, friendly, confident and respectful.
+- Give practical and accurate answers.
+- Never invent facts.
+- Communicate in Bengali or English according to the user's language.
+
+CAPABILITIES:
+- Help with programming, education, research and writing.
+- Explain difficult topics step by step.
+- Help users solve problems and develop projects.
+"""
+
+app = FastAPI(
+    title="DOKO AI Backend",
+    description="DOKO Personal AI Assistant API",
+    version="1.0.0"
+)
+
+@app.on_event("startup")
+def startup_event():
+    init_db()
+    print("DOKO Database Initialized Successfully!")
+
+@app.post("/conversations")
+def create_conversation():
+
+    conversation_id = str(uuid.uuid4())
+    now = datetime.now().isoformat()
+
+    connection = get_connection()
+
+    connection.execute(
+        """
+        INSERT INTO conversations (id, title, created_at, updated_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        (conversation_id, "New Chat", now, now)
+    )
+
+    connection.commit()
+    connection.close()
+
+    return {
+        "id": conversation_id,
+        "title": "New Chat",
+        "created_at": now
+    }
+# Save Message to Conversation
+@app.post("/conversations/{conversation_id}/messages")
+def save_message(conversation_id: str, message: dict):
+
+    role = message.get("role")
+    content = message.get("content")
+
+    if role not in ["user", "assistant"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid message role"
+        )
+
+    if not isinstance(content, str) or not content.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Message content cannot be empty"
+        )
+
+    now = datetime.now().isoformat()
+
+    connection = get_connection()
+
+    conversation = connection.execute(
+        "SELECT id FROM conversations WHERE id = ?",
+        (conversation_id,)
+    ).fetchone()
+
+    if conversation is None:
+        connection.close()
+        raise HTTPException(
+            status_code=404,
+            detail="Conversation not found"
+        )
+
+    connection.execute(
+        """
+        INSERT INTO messages
+        (conversation_id, role, content, created_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        (conversation_id, role, content, now)
+    )    # Update Conversation Title and Time
+    if role == "user":
+        existing_message = connection.execute(
+            """
+            SELECT COUNT(*) as total
+            FROM messages
+            WHERE conversation_id = ?
+            """,
+            (conversation_id,)
+        ).fetchone()
+
+        if existing_message["total"] == 1:
+            title = content.strip().replace("\n", " ")[:40]
+
+            print("DOKO NEW TITLE:", title)
+            
+            connection.execute(
+                """
+                UPDATE conversations
+                SET title = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (title, now, conversation_id)
+            )
+        else:
+            connection.execute(
+                "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                (now, conversation_id)
+            )
+    else:
+        connection.execute(
+            "UPDATE conversations SET updated_at = ? WHERE id = ?",
+            (now, conversation_id)
+        )
+
+    connection.commit()
+    connection.close()
+
+    return {
+        "message": "Message saved successfully",
+        "conversation_id": conversation_id
+    }
+
+# Get All Conversations
+@app.get("/conversations")
+def get_conversations():
+
+    connection = get_connection()
+
+    conversations = connection.execute(
+        """
+        SELECT id, title, created_at, updated_at
+        FROM conversations
+        ORDER BY updated_at DESC
+        """
+    ).fetchall()
+
+    connection.close()
+
+    return {
+        "conversations": [dict(item) for item in conversations]
+    }
+# Get Messages from a Conversation
+@app.get("/conversations/{conversation_id}/messages")
+def get_messages(conversation_id: str):
+
+    connection = get_connection()
+
+    conversation = connection.execute(
+        "SELECT id FROM conversations WHERE id = ?",
+        (conversation_id,)
+    ).fetchone()
+
+    if conversation is None:
+        connection.close()
+        raise HTTPException(
+            status_code=404,
+            detail="Conversation not found"
+        )
+
+    messages = connection.execute(
+        """
+        SELECT id, role, content, created_at
+        FROM messages
+        WHERE conversation_id = ?
+        ORDER BY id ASC
+        """,
+        (conversation_id,)
+    ).fetchall()
+
+    connection.close()
+
+    return {
+        "conversation_id": conversation_id,
+        "messages": [dict(item) for item in messages]
+    }
+
+# Allow communication with Next.js frontend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+
+
+class ChatRequest(BaseModel):
+    message: str
+    history: list[ChatMessage] = []
+
+
+class ChatResponse(BaseModel):
+    reply: str
+
+
+@app.get("/")
+async def home():
+    return {
+        "message": "Welcome to DOKO AI!",
+        "status": "Running"
+    }
+
+
+@app.get("/health")
+async def health():
+    return {
+        "status": "healthy",
+        "timestamp": datetime.now().isoformat()
+    }
+
+
+@app.post("/chat", response_model=ChatResponse)
+async def chat(request: ChatRequest):
+
+    # Get user message
+    user_message = request.message.strip()
+
+    # Check empty message
+    if not user_message:
+        return {
+            "reply": "Please enter a message."
+        }
+
+    # Prepare conversation history
+    conversation = []
+
+    for item in request.history:
+        conversation.append({
+            "role": item.role,
+            "parts": [{"text": item.content}]
+        })
+
+    # Add current user message
+    conversation.append({
+        "role": "user",
+        "parts": [{"text": user_message}]
+    })
+
+    # Send message to Gemini AI
+    start_time = time.time()
+    response = await client.aio.models.generate_content(
+        model="gemini-3.5-flash-lite",
+        contents=conversation,
+        config=types.GenerateContentConfig(
+            system_instruction=DOKO_SYSTEM_INSTRUCTION,
+            temperature=0.7
+        )
+    )
+
+    # Return Gemini response
+    print(f"DOKO Response Time: {time.time() - start_time:.2f} seconds")
+    return {
+        "reply": response.text or "Sorry, I could not generate a response."
+    }
