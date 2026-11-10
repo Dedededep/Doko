@@ -1,8 +1,9 @@
 
 from fastapi import FastAPI, HTTPException
+from pwdlib import PasswordHash
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr, Field
 from datetime import datetime
 import os
 from dotenv import load_dotenv
@@ -19,6 +20,17 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 if not GEMINI_API_KEY:
     raise RuntimeError("GEMINI_API_KEY not found in .env file")
 client = genai.Client(api_key=GEMINI_API_KEY)
+
+# Password Hashing
+password_hash = PasswordHash.recommended()
+
+
+def hash_password(password: str) -> str:
+    return password_hash.hash(password)
+
+
+def verify_password(password: str, hashed_password: str) -> bool:
+    return password_hash.verify(password, hashed_password)
 
 DOKO_SYSTEM_INSTRUCTION = """
 You are DOKO, a personal AI assistant.
@@ -245,7 +257,63 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     reply: str
 
+class UserRegister(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)   
 
+ # User Registration API
+@app.post("/register", status_code=201)
+def register_user(user: UserRegister):
+
+    name = user.name.strip()
+    email = str(user.email).lower()
+
+    if not name:
+        raise HTTPException(
+            status_code=400,
+            detail="Name cannot be empty"
+        )
+
+    connection = get_connection()
+
+    try:
+        existing_user = connection.execute(
+            "SELECT id FROM users WHERE email = ?",
+            (email,)
+        ).fetchone()
+
+        if existing_user:
+            raise HTTPException(
+                status_code=409,
+                detail="Email is already registered"
+            )
+
+        user_id = str(uuid.uuid4())
+        now = datetime.now().isoformat()
+        hashed_password = hash_password(user.password)
+
+        connection.execute(
+            """
+            INSERT INTO users
+            (id, name, email, password_hash, is_verified, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (user_id, name, email, hashed_password, 0, now)
+        )
+
+        connection.commit()
+
+        return {
+            "message": "Account created successfully. Email verification is not yet configured.",
+            "user_id": user_id,
+            "email": email,
+            "is_verified": False
+        }
+
+    finally:
+        connection.close()
+           
 @app.get("/")
 async def home():
     return {
