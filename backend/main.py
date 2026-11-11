@@ -1,20 +1,32 @@
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pwdlib import PasswordHash
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr, Field
 from datetime import datetime
 import os
+import jwt
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 import time
 from database import init_db
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from database import get_connection
 load_dotenv()
+
+# JWT Configuration
+JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY")
+JWT_ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = 30
+if not JWT_SECRET_KEY:
+    raise RuntimeError("JWT_SECRET_KEY not found in .env file")
+
+# JWT Authentication Security
+security = HTTPBearer(auto_error=False)
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 if not GEMINI_API_KEY:
@@ -31,6 +43,95 @@ def hash_password(password: str) -> str:
 
 def verify_password(password: str, hashed_password: str) -> bool:
     return password_hash.verify(password, hashed_password)
+
+# Create JWT Access Token
+def create_access_token(user_id: str) -> str:
+
+    expire = datetime.now(timezone.utc) + timedelta(
+    minutes=ACCESS_TOKEN_EXPIRE_MINUTES
+)
+
+    payload = {
+        "sub": user_id,
+        "exp": expire
+    }
+
+    token = jwt.encode(
+        payload,
+        JWT_SECRET_KEY,
+        algorithm=JWT_ALGORITHM
+    )
+
+    return token
+
+# Verify JWT Access Token
+def verify_access_token(token: str):
+
+    try:
+        payload = jwt.decode(
+            token,
+            JWT_SECRET_KEY,
+            algorithms=[JWT_ALGORITHM]
+        )
+
+        user_id = payload.get("sub")
+
+        if not user_id:
+            return None
+
+        return user_id
+
+    except jwt.InvalidTokenError:
+        return None
+
+
+    # Get Current Authenticated User
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(security)
+):
+
+    if credentials is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required"
+        )
+
+    user_id = verify_access_token(credentials.credentials)
+
+    if not user_id:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired token"
+        )
+
+    connection = get_connection()
+
+    try:
+        user = connection.execute(
+            """
+            SELECT id, name, email, is_verified
+            FROM users
+            WHERE id = ?
+            """,
+            (user_id,)
+        ).fetchone()
+
+        if not user:
+            raise HTTPException(
+                status_code=401,
+                detail="User not found"
+            )
+
+        if not user["is_verified"]:
+            raise HTTPException(
+                status_code=403,
+                detail="Email verification required"
+            )
+
+        return dict(user)
+
+    finally:
+        connection.close()
 
 DOKO_SYSTEM_INSTRUCTION = """
 You are DOKO, a personal AI assistant.
@@ -72,8 +173,9 @@ def startup_event():
     print("DOKO Database Initialized Successfully!")
 
 @app.post("/conversations")
-def create_conversation():
-
+def create_conversation(
+    current_user: dict = Depends(get_current_user)
+):
     conversation_id = str(uuid.uuid4())
     now = datetime.now().isoformat()
 
@@ -81,10 +183,17 @@ def create_conversation():
 
     connection.execute(
         """
-        INSERT INTO conversations (id, title, created_at, updated_at)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO conversations
+        (id, user_id, title, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?)
         """,
-        (conversation_id, "New Chat", now, now)
+        (
+            conversation_id,
+            current_user["id"],
+            "New Chat",
+            now,
+            now
+        )
     )
 
     connection.commit()
@@ -97,8 +206,11 @@ def create_conversation():
     }
 # Save Message to Conversation
 @app.post("/conversations/{conversation_id}/messages")
-def save_message(conversation_id: str, message: dict):
-
+def save_message(
+    conversation_id: str,
+    message: dict,
+    current_user: dict = Depends(get_current_user)
+):
     role = message.get("role")
     content = message.get("content")
 
@@ -119,10 +231,12 @@ def save_message(conversation_id: str, message: dict):
     connection = get_connection()
 
     conversation = connection.execute(
-        "SELECT id FROM conversations WHERE id = ?",
-        (conversation_id,)
-    ).fetchone()
-
+    """
+    SELECT id FROM conversations
+    WHERE id = ? AND user_id = ?
+    """,
+    (conversation_id, current_user["id"])
+).fetchone()
     if conversation is None:
         connection.close()
         raise HTTPException(
@@ -182,7 +296,9 @@ def save_message(conversation_id: str, message: dict):
 
 # Get All Conversations
 @app.get("/conversations")
-def get_conversations():
+def get_conversations(
+    current_user: dict = Depends(get_current_user)
+):
 
     connection = get_connection()
 
@@ -190,8 +306,10 @@ def get_conversations():
         """
         SELECT id, title, created_at, updated_at
         FROM conversations
+        WHERE user_id = ?
         ORDER BY updated_at DESC
-        """
+        """,
+        (current_user["id"],)
     ).fetchall()
 
     connection.close()
@@ -201,13 +319,19 @@ def get_conversations():
     }
 # Get Messages from a Conversation
 @app.get("/conversations/{conversation_id}/messages")
-def get_messages(conversation_id: str):
+def get_messages(
+    conversation_id: str,
+    current_user: dict = Depends(get_current_user)
+):
 
     connection = get_connection()
 
     conversation = connection.execute(
-        "SELECT id FROM conversations WHERE id = ?",
-        (conversation_id,)
+        """
+        SELECT id FROM conversations
+        WHERE id = ? AND user_id = ?
+        """,
+        (conversation_id, current_user["id"])
     ).fetchone()
 
     if conversation is None:
@@ -262,6 +386,15 @@ class UserRegister(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)   
 
+class UserLogin(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=128)
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+
  # User Registration API
 @app.post("/register", status_code=201)
 def register_user(user: UserRegister):
@@ -313,7 +446,59 @@ def register_user(user: UserRegister):
 
     finally:
         connection.close()
-           
+
+# User Login API
+@app.post("/login", response_model=TokenResponse)
+def login_user(user: UserLogin):
+
+    email = str(user.email).lower()
+
+    connection = get_connection()
+
+    try:
+        existing_user = connection.execute(
+            """
+            SELECT id, email, password_hash, is_verified
+            FROM users
+            WHERE email = ?
+            """,
+            (email,)
+        ).fetchone()
+
+        if not existing_user:
+            raise HTTPException(
+                status_code=401,
+                detail="Incorrect email or password"
+            )
+
+        if not verify_password(
+            user.password,
+            existing_user["password_hash"]
+        ):
+            raise HTTPException(
+                status_code=401,
+                detail="Incorrect email or password"
+            )
+
+        if not existing_user["is_verified"]:
+            raise HTTPException(
+                status_code=403,
+                detail="Please verify your email before logging in"
+            )
+
+        access_token = create_access_token(
+            existing_user["id"]
+        )
+
+        return {
+            "access_token": access_token,
+            "token_type": "bearer",
+            "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60
+        }
+
+    finally:
+        connection.close()
+
 @app.get("/")
 async def home():
     return {
@@ -331,7 +516,10 @@ async def health():
 
 
 @app.post("/chat", response_model=ChatResponse)
-async def chat(request: ChatRequest):
+async def chat(
+    request: ChatRequest,
+    current_user: dict = Depends(get_current_user)
+):
 
     # Get user message
     user_message = request.message.strip()
@@ -375,7 +563,10 @@ async def chat(request: ChatRequest):
     }
 # DOKO Streaming Chat API
 @app.post("/chat/stream")
-async def chat_stream(request: ChatRequest):
+async def chat_stream(
+    request: ChatRequest,
+    current_user: dict = Depends(get_current_user)
+):
 
     # Get user message
     user_message = request.message.strip()
