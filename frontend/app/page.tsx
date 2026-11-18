@@ -2,18 +2,22 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 
 type Message = {
   role: "user" | "assistant";
   content: string;
 };
 
+
 type Conversation = {
   id: string;
   title: string;
   created_at: string;
   updated_at: string;
+  messages?: Message[];
 };
+
 
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>([
@@ -30,12 +34,34 @@ export default function Home() {
   const [conversationId, setConversationId] = useState<string | null>(null);
 
 const [conversations, setConversations] = useState<Conversation[]>([]);
+
+
 // Load Conversation History
 useEffect(() => {
   async function loadConversations() {
     try {
+      const token = localStorage.getItem("access_token");
+
+      // Guest Mode: Load history from browser
+      if (!token) {
+        const savedHistory = localStorage.getItem("guest_conversations");
+
+        const guestConversations: Conversation[] = savedHistory
+          ? JSON.parse(savedHistory)
+          : [];
+
+        setConversations(guestConversations);
+        return;
+      }
+
+      // Logged-in Mode: Load history from database
       const response = await fetch(
-        "http://127.0.0.1:8000/conversations"
+        "http://127.0.0.1:8000/conversations",
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        }
       );
 
       if (!response.ok) {
@@ -43,7 +69,6 @@ useEffect(() => {
       }
 
       const data = await response.json();
-
       setConversations(data.conversations || []);
 
     } catch (error) {
@@ -67,216 +92,310 @@ const handleNewChat = () => {
   setInput("");
   setConversationId(null);
 };
-  async function sendMessage(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
+  
+async function sendMessage(e: React.FormEvent<HTMLFormElement>) {
+  e.preventDefault();
 
-    const userMessage = input.trim();
+  const userMessage = input.trim();
 
-    if (!userMessage || loading) return;
+  if (!userMessage || loading) return;
 
-    setInput("");
-    setLoading(true);
+  setInput("");
+  setLoading(true);
 
+  setMessages((prev) => [
+    ...prev,
+    { role: "user", content: userMessage },
+  ]);
+
+  const token = localStorage.getItem("access_token");
+let activeConversationId: string | null = conversationId;
+
+  try {
+    // Create conversation for both Guest and Logged-in users
+if (!activeConversationId) {
+  if (token) {
+    const conversationResponse = await fetch(
+      "http://127.0.0.1:8000/conversations",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+
+    if (!conversationResponse.ok) {
+      throw new Error("Failed to create conversation");
+    }
+
+    const conversationData = await conversationResponse.json();
+
+    activeConversationId = conversationData.id;
+    setConversationId(activeConversationId);
+  } else {
+    activeConversationId = crypto.randomUUID();
+    setConversationId(activeConversationId);
+  }
+}
+
+    // Save user message only for logged-in users
+    if (token && activeConversationId) {
+      const saveUserResponse = await fetch(
+        `http://127.0.0.1:8000/conversations/${activeConversationId}/messages`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            role: "user",
+            content: userMessage,
+          }),
+        }
+      );
+
+      if (!saveUserResponse.ok) {
+        throw new Error("Failed to save user message");
+      }
+    }
+
+    // Send request to DOKO Streaming API
+    const response = await fetch(
+      "http://127.0.0.1:8000/chat/stream",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          message: userMessage,
+          history: messages.map((msg) => ({
+            role: msg.role === "assistant" ? "model" : "user",
+            content: msg.content,
+          })),
+        }),
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(`Server error: ${response.status}`);
+    }
+
+    // Read streaming response
+    const reader = response.body?.getReader();
+
+    if (!reader) {
+      throw new Error("Streaming response is not available");
+    }
+
+    const decoder = new TextDecoder();
+    let assistantReply = "";
+
+    // Create an empty assistant message
     setMessages((prev) => [
       ...prev,
-      { role: "user", content: userMessage },
+      {
+        role: "assistant",
+        content: "",
+      },
     ]);
-    let activeConversationId = conversationId;
 
-// Create a new conversation if none exists
-if (!activeConversationId) {
-  const conversationResponse = await fetch(
-    "http://127.0.0.1:8000/conversations",
+    // Receive response chunks
+    while (true) {
+      const { value, done } = await reader.read();
+
+      if (value) {
+        const chunk = decoder.decode(value, {
+          stream: !done,
+        });
+
+        if (chunk) {
+          assistantReply += chunk;
+
+          setMessages((prev) =>
+            prev.map((msg, index) =>
+              index === prev.length - 1
+                ? {
+                    ...msg,
+                    content: msg.content + chunk,
+                  }
+                : msg
+            )
+          );
+        }
+      }
+
+      if (done) break;
+    }
+
+    if (!assistantReply.trim()) {
+      throw new Error("DOKO returned an empty response");
+    }
+
+    // Save conversation for Logged-in users
+if (token && activeConversationId) {
+  const saveAssistantResponse = await fetch(
+    `http://127.0.0.1:8000/conversations/${activeConversationId}/messages`,
     {
       method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        role: "assistant",
+        content: assistantReply,
+      }),
     }
   );
 
-  if (!conversationResponse.ok) {
-    throw new Error("Failed to create conversation");
+  if (!saveAssistantResponse.ok) {
+    throw new Error("Failed to save DOKO reply");
   }
 
-  const conversationData = await conversationResponse.json();
-
-  activeConversationId = conversationData.id;
-  setConversationId(activeConversationId);
-}
-
-    try {
-      // Save User Message to Database
-const saveUserResponse = await fetch(
-  `http://127.0.0.1:8000/conversations/${activeConversationId}/messages`,
-  {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      role: "user",
-      content: userMessage,
-    }),
-  }
-);
-
-if (!saveUserResponse.ok) {
-  throw new Error("Failed to save user message");
-}
-      // Refresh Sidebar Immediately After User Message
-      const historyResponse = await fetch(
-        "http://127.0.0.1:8000/conversations"
-      );
-
-      if (historyResponse.ok) {
-        const historyData = await historyResponse.json();
-        setConversations(historyData.conversations || []);
-      }
-     // Send request to DOKO Streaming API
-const response = await fetch(
-  "http://127.0.0.1:8000/chat/stream",
-  {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      message: userMessage,
-      history: messages.map((msg) => ({
-        role: msg.role === "assistant" ? "model" : "user",
-        content: msg.content,
-      })),
-    }),
-  }
-);
-
-if (!response.ok) {
-  throw new Error(`Server error: ${response.status}`);
-}
-
-// Read streaming response
-const reader = response.body?.getReader();
-
-if (!reader) {
-  throw new Error("Streaming response is not available");
-}
-
-const decoder = new TextDecoder();
-
-let assistantReply = "";
-
-// Create an empty assistant message
-setMessages((prev) => [
-  ...prev,
-  {
-    role: "assistant",
-    content: "",
-  },
-]);
-
-// Receive response chunks
-while (true) {
-  const { value, done } = await reader.read();
-
-  if (value) {
-    const chunk = decoder.decode(value, {
-      stream: !done,
-    });
-
-    if (chunk) {
-      assistantReply += chunk;
-
-      setMessages((prev) =>
-        prev.map((msg, index) =>
-          index === prev.length - 1
-            ? {
-                ...msg,
-                content: msg.content + chunk,
-              }
-            : msg
-        )
-      );
+  // Refresh conversation history
+  const historyResponse = await fetch(
+    "http://127.0.0.1:8000/conversations",
+    {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
     }
+  );
+
+  if (historyResponse.ok) {
+    const historyData = await historyResponse.json();
+    setConversations(historyData.conversations || []);
   }
-
-  if (done) break;
 }
 
-// Save complete assistant response to Database
-if (!assistantReply.trim()) {
-  throw new Error("DOKO returned an empty response");
-}
+// Save conversation for Guest users
+else if (!token && activeConversationId) {
+  const savedHistory = localStorage.getItem("guest_conversations");
 
-const saveAssistantResponse = await fetch(
-  `http://127.0.0.1:8000/conversations/${activeConversationId}/messages`,
-  {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      role: "assistant",
-      content: assistantReply,
-    }),
+  const history: Conversation[] = savedHistory
+    ? JSON.parse(savedHistory)
+    : [];
+
+  const existingConversation = history.find(
+    (conversation) => conversation.id === activeConversationId
+  );
+
+  const previousMessages =
+    messages.length === 1 && messages[0].role === "assistant"
+      ? []
+      : messages;
+
+  const guestMessages: Message[] = [
+    ...(existingConversation?.messages || previousMessages),
+    { role: "user", content: userMessage },
+    { role: "assistant", content: assistantReply },
+  ];
+
+  const now = new Date().toISOString();
+
+  const updatedConversation: Conversation = {
+    id: activeConversationId,
+    title: existingConversation?.title || userMessage.slice(0, 40),
+    created_at: existingConversation?.created_at || now,
+    updated_at: now,
+    messages: guestMessages,
+  };
+
+  const updatedHistory = [
+    updatedConversation,
+    ...history.filter(
+      (conversation) => conversation.id !== activeConversationId
+    ),
+  ];
+
+  localStorage.setItem(
+    "guest_conversations",
+    JSON.stringify(updatedHistory)
+  );
+
+  setConversations(updatedHistory);
+}
+  } catch (error) {
+    console.error("DOKO API Error:", error);
+
+    setMessages((prev) => [
+      ...prev,
+      {
+        role: "assistant",
+        content:
+          "Sorry, something went wrong while connecting to DOKO. Please try again.",
+      },
+    ]);
+
+  } finally {
+    setLoading(false);
   }
-);
-
-if (!saveAssistantResponse.ok) {
-  throw new Error("Failed to save DOKO reply");
 }
 
-if (!saveAssistantResponse.ok) {
-  throw new Error("Failed to save DOKO reply");
-}
-    } catch (error) {
-      console.error("DOKO API Error:", error);
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          content:
-            "Sorry, I couldn't connect to the DOKO backend. Please check whether the server is running.",
-        },
-      ]);
-      // Refresh Conversation History
-const historyResponse = await fetch(
-  "http://127.0.0.1:8000/conversations"
-);
-
-if (historyResponse.ok) {
-  const historyData = await historyResponse.json();
-  setConversations(historyData.conversations || []);
-}
-    } finally {
-      setLoading(false);
-    }
-  }
     // Load Previous Conversation
-  async function loadConversation(id: string) {
-    try {
-      const response = await fetch(
-        `http://127.0.0.1:8000/conversations/${id}/messages`
-      );
+ 
+async function loadConversation(id: string) {
+  try {
+    const token = localStorage.getItem("access_token");
 
-      if (!response.ok) {
-        throw new Error("Failed to load conversation");
-      }
+// Guest Mode: Load conversation from browser
+if (!token) {
+  const savedHistory = localStorage.getItem("guest_conversations");
 
-      const data = await response.json();
+  const history: Conversation[] = savedHistory
+    ? JSON.parse(savedHistory)
+    : [];
 
-      setConversationId(id);
+  const selectedConversation = history.find(
+    (conversation) => conversation.id === id
+  );
 
-      setMessages(
-        data.messages.map((msg: { role: string; content: string }) => ({
-          role: msg.role as "user" | "assistant",
-          content: msg.content,
-        }))
-      );
-
-      setInput("");
-    } catch (error) {
-      console.error("Conversation Loading Error:", error);
-    }
+  if (!selectedConversation) {
+    console.warn("Guest conversation not found.");
+    return;
   }
+
+  setConversationId(id);
+  setMessages(selectedConversation.messages || []);
+  setInput("");
+
+  return;
+}
+
+    const response = await fetch(
+      `http://127.0.0.1:8000/conversations/${id}/messages`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error("Failed to load conversation");
+    }
+
+    const data = await response.json();
+
+    setConversationId(id);
+
+    setMessages(
+      data.messages.map((msg: { role: string; content: string }) => ({
+        role: msg.role as "user" | "assistant",
+        content: msg.content,
+      }))
+    );
+
+    setInput("");
+
+  } catch (error) {
+    console.error("Conversation Loading Error:", error);
+  }
+}
+
 
   return (
     <main className="flex h-screen overflow-hidden bg-[#09090b] text-white">
@@ -360,13 +479,24 @@ if (historyResponse.ok) {
           </div>
 
           <div className="flex items-center gap-3">
-            <span className="hidden rounded-full border border-green-500/20 bg-green-500/10 px-3 py-1.5 text-xs text-green-400 sm:block">
-              Backend Connected
-            </span>
-            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-violet-600 font-semibold">
-              R
-            </div>
-          </div>
+  <span className="hidden rounded-full border border-green-500/20 bg-green-500/10 px-3 py-1.5 text-xs text-green-400 sm:block">
+    Backend Connected
+  </span>
+
+  <Link
+    href="/login"
+    className="rounded-lg border border-white/10 px-4 py-2 text-sm text-zinc-300 transition hover:bg-white/10"
+  >
+    Login
+  </Link>
+
+  <Link
+    href="/signup"
+    className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-violet-500"
+  >
+    Sign Up
+  </Link>
+</div>
         </header>
 
         {/* Chat */}

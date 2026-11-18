@@ -11,12 +11,74 @@ import jwt
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+import resend
 import time
 from database import init_db
 import uuid
+import secrets
+import hashlib
 from datetime import datetime, timedelta, timezone
 from database import get_connection
 load_dotenv()
+
+# Resend Email Configuration
+RESEND_API_KEY = os.getenv("RESEND_API_KEY")
+
+if not RESEND_API_KEY:
+    raise RuntimeError("RESEND_API_KEY not found in .env file")
+
+resend.api_key = RESEND_API_KEY
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
+
+# Send Email Verification Link
+def send_verification_email(email: str, token: str):
+
+    frontend_url = os.getenv(
+        "FRONTEND_URL",
+        "http://localhost:3000"
+    )
+
+    verification_url = (
+        f"{frontend_url}/verify-email?token={token}"
+    )
+
+    params: resend.Emails.SendParams = {
+        "from": "DOKO <onboarding@resend.dev>",
+        "to": [email],
+        "subject": "Verify your DOKO Account",
+        "html": f"""
+            <div style="font-family: Arial, sans-serif;">
+                <h2>Welcome to DOKO!</h2>
+                <p>Thanks for creating your account.</p>
+                <p>Please click the button below to verify your email:</p>
+
+                <a href="{verification_url}"
+                   style="display:inline-block;
+                          padding:12px 24px;
+                          background:#2563eb;
+                          color:white;
+                          text-decoration:none;
+                          border-radius:6px;">
+                    Verify My Email
+                </a>
+
+                <p>This link expires in 24 hours.</p>
+                <p>If you did not create this account, ignore this email.</p>
+            </div>
+        """
+    }
+
+    try:
+        email_response = resend.Emails.send(params)
+        return email_response
+
+    except Exception as error:
+        print(f"DOKO Email Sending Failed: {error}")
+
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to send verification email. Please try again later."
+        )
 
 # JWT Configuration
 JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY")
@@ -83,6 +145,102 @@ def verify_access_token(token: str):
 
     except jwt.InvalidTokenError:
         return None
+
+    # Create Email Verification Token
+def create_email_verification_token(user_id: str) -> str:
+
+    token = secrets.token_urlsafe(32)
+
+    token_hash = hashlib.sha256(
+        token.encode()
+    ).hexdigest()
+
+    created_at = datetime.now(timezone.utc)
+    expires_at = created_at + timedelta(hours=24)
+
+    connection = get_connection()
+    cursor = connection.cursor()
+
+    # Remove previous verification tokens
+    cursor.execute(
+        "DELETE FROM email_verification_tokens WHERE user_id = ?",
+        (user_id,)
+    )
+
+    # Save hashed token
+    cursor.execute("""
+        INSERT INTO email_verification_tokens (
+            token_hash,
+            user_id,
+            expires_at,
+            created_at
+        )
+        VALUES (?, ?, ?, ?)
+    """, (
+        token_hash,
+        user_id,
+        expires_at.isoformat(),
+        created_at.isoformat()
+    ))
+
+    connection.commit()
+    connection.close()
+
+    return token
+
+# Verify Email Verification Token
+def verify_email_verification_token(token: str) -> bool:
+
+    token_hash = hashlib.sha256(
+        token.encode()
+    ).hexdigest()
+
+    connection = get_connection()
+    cursor = connection.cursor()
+
+    cursor.execute("""
+        SELECT user_id, expires_at, used_at
+        FROM email_verification_tokens
+        WHERE token_hash = ?
+    """, (token_hash,))
+
+    verification = cursor.fetchone()
+
+    if verification is None:
+        connection.close()
+        return False
+
+    if verification["used_at"] is not None:
+        connection.close()
+        return False
+
+    expires_at = datetime.fromisoformat(
+        verification["expires_at"]
+    )
+
+    if datetime.now(timezone.utc) >= expires_at:
+        connection.close()
+        return False
+
+    cursor.execute("""
+        UPDATE users
+        SET is_verified = 1
+        WHERE id = ?
+    """, (verification["user_id"],))
+
+    cursor.execute("""
+        UPDATE email_verification_tokens
+        SET used_at = ?
+        WHERE token_hash = ?
+    """, (
+        datetime.now(timezone.utc).isoformat(),
+        token_hash
+    ))
+
+    connection.commit()
+    connection.close()
+
+    return True
 
 
     # Get Current Authenticated User
@@ -395,7 +553,9 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
     expires_in: int
 
- # User Registration API
+
+
+# User Registration API
 @app.post("/register", status_code=201)
 def register_user(user: UserRegister):
 
@@ -412,33 +572,64 @@ def register_user(user: UserRegister):
 
     try:
         existing_user = connection.execute(
-            "SELECT id FROM users WHERE email = ?",
+            """
+            SELECT id, is_verified
+            FROM users
+            WHERE email = ?
+            """,
             (email,)
         ).fetchone()
 
         if existing_user:
-            raise HTTPException(
-                status_code=409,
-                detail="Email is already registered"
+
+            if existing_user["is_verified"]:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Email is already registered and verified. Please login."
+                )
+
+            # Reuse existing unverified account
+            user_id = existing_user["id"]
+
+            # Update password and name
+            hashed_password = hash_password(user.password)
+
+            connection.execute(
+                """
+                UPDATE users
+                SET name = ?, password_hash = ?
+                WHERE id = ? AND is_verified = 0
+                """,
+                (name, hashed_password, user_id)
             )
 
-        user_id = str(uuid.uuid4())
-        now = datetime.now().isoformat()
-        hashed_password = hash_password(user.password)
+            connection.commit()
 
-        connection.execute(
-            """
-            INSERT INTO users
-            (id, name, email, password_hash, is_verified, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (user_id, name, email, hashed_password, 0, now)
-        )
+        else:
+            # Create new account
+            user_id = str(uuid.uuid4())
+            now = datetime.now().isoformat()
+            hashed_password = hash_password(user.password)
 
-        connection.commit()
+            connection.execute(
+                """
+                INSERT INTO users
+                (id, name, email, password_hash, is_verified, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (user_id, name, email, hashed_password, 0, now)
+            )
+
+            connection.commit()
+
+        # Generate a fresh verification token
+        verification_token = create_email_verification_token(user_id)
+
+        # Send verification email
+        send_verification_email(email, verification_token)
 
         return {
-            "message": "Account created successfully. Email verification is not yet configured.",
+            "message": "Verification email sent successfully. Please check your inbox.",
             "user_id": user_id,
             "email": email,
             "is_verified": False
@@ -446,6 +637,24 @@ def register_user(user: UserRegister):
 
     finally:
         connection.close()
+
+
+# Verify User Email
+@app.post("/verify-email")
+def verify_user_email(token: str):
+
+    is_valid = verify_email_verification_token(token)
+
+    if not is_valid:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid, expired, or already used verification token"
+        )
+
+    return {
+        "message": "Email verified successfully!",
+        "is_verified": True
+    }
 
 # User Login API
 @app.post("/login", response_model=TokenResponse)
@@ -563,10 +772,7 @@ async def chat(
     }
 # DOKO Streaming Chat API
 @app.post("/chat/stream")
-async def chat_stream(
-    request: ChatRequest,
-    current_user: dict = Depends(get_current_user)
-):
+async def chat_stream(request: ChatRequest):
 
     # Get user message
     user_message = request.message.strip()
