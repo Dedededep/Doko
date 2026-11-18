@@ -519,7 +519,10 @@ def get_messages(
 # Allow communication with Next.js frontend
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+   allow_origins=[
+    "http://localhost:3000",
+    os.getenv("FRONTEND_URL", "https://doko-jade.vercel.app"),
+],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
