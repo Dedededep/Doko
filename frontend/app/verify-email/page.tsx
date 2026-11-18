@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { API_URL } from "../../lib/api";
 
 export default function VerifyEmailPage() {
   const [status, setStatus] = useState("Verifying your email...");
@@ -10,7 +11,9 @@ export default function VerifyEmailPage() {
 
   useEffect(() => {
     if (verificationStarted.current) return;
-verificationStarted.current = true;
+
+    verificationStarted.current = true;
+
     async function verifyEmail() {
       const params = new URLSearchParams(window.location.search);
       const token = params.get("token");
@@ -22,7 +25,7 @@ verificationStarted.current = true;
 
       try {
         const response = await fetch(
-          `http://127.0.0.1:8000/verify-email?token=${encodeURIComponent(token)}`,
+          `${API_URL}/verify-email?token=${encodeURIComponent(token)}`,
           {
             method: "POST",
           }

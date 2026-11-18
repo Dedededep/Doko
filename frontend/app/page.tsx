@@ -1,6 +1,7 @@
 
 "use client";
 
+import { API_URL } from "../lib/api";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 
@@ -56,7 +57,7 @@ useEffect(() => {
 
       // Logged-in Mode: Load history from database
       const response = await fetch(
-        "http://127.0.0.1:8000/conversations",
+        API_URL + "/conversations",
         {
           headers: {
             Authorization: `Bearer ${token}`,
@@ -116,7 +117,7 @@ let activeConversationId: string | null = conversationId;
 if (!activeConversationId) {
   if (token) {
     const conversationResponse = await fetch(
-      "http://127.0.0.1:8000/conversations",
+      API_URL + "/conversations",
       {
         method: "POST",
         headers: {
@@ -142,9 +143,9 @@ if (!activeConversationId) {
     // Save user message only for logged-in users
     if (token && activeConversationId) {
       const saveUserResponse = await fetch(
-        `http://127.0.0.1:8000/conversations/${activeConversationId}/messages`,
-        {
-          method: "POST",
+  `${API_URL}/conversations/${activeConversationId}/messages`,
+  {
+      method: "POST",
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
@@ -163,7 +164,7 @@ if (!activeConversationId) {
 
     // Send request to DOKO Streaming API
     const response = await fetch(
-      "http://127.0.0.1:8000/chat/stream",
+      `${API_URL}/chat/stream`,
       {
         method: "POST",
         headers: {
@@ -236,9 +237,9 @@ if (!activeConversationId) {
 
     // Save conversation for Logged-in users
 if (token && activeConversationId) {
-  const saveAssistantResponse = await fetch(
-    `http://127.0.0.1:8000/conversations/${activeConversationId}/messages`,
-    {
+ const saveAssistantResponse = await fetch(
+  `${API_URL}/conversations/${activeConversationId}/messages`,
+  {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -257,7 +258,7 @@ if (token && activeConversationId) {
 
   // Refresh conversation history
   const historyResponse = await fetch(
-    "http://127.0.0.1:8000/conversations",
+    API_URL + "/conversations",
     {
       headers: {
         Authorization: `Bearer ${token}`,
@@ -366,7 +367,7 @@ if (!token) {
 }
 
     const response = await fetch(
-      `http://127.0.0.1:8000/conversations/${id}/messages`,
+      `${API_URL}/conversations/${id}/messages`,
       {
         headers: {
           Authorization: `Bearer ${token}`,
