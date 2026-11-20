@@ -524,6 +524,12 @@ if (!token) {
     {currentUser ? (
     <>
      <Link
+       href="/people"
+       className="text-sm text-zinc-300 hover:text-white transition"
+     >
+       People
+     </Link>
+     <Link
   href="/profile"
   className="text-sm text-zinc-300 hover:text-white cursor-pointer transition"
 >

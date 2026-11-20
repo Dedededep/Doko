@@ -95,6 +95,33 @@ def init_db():
                 )
             """)
 
+                        # Friend Requests
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS friend_requests (
+                    id TEXT PRIMARY KEY,
+                    sender_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    receiver_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (status IN (
+                            'pending', 'accepted', 'rejected',
+                            'cancelled', 'removed'
+                        )),
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    CHECK (sender_id <> receiver_id)
+                )
+            """)
+
+            cursor.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS
+                friend_requests_one_pending_pair
+                ON friend_requests (
+                    LEAST(sender_id, receiver_id),
+                    GREATEST(sender_id, receiver_id)
+                )
+                WHERE status = 'pending'
+            """)
+
             # Messages
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS messages (
@@ -107,6 +134,7 @@ def init_db():
                     created_at TEXT NOT NULL
                 )
             """)
+
 
             # Automatically Rename Old Conversations
             cursor.execute("""

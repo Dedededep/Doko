@@ -326,6 +326,21 @@ CAPABILITIES:
 """
 
 
+class UserProfileUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    username: str | None = Field(
+        default=None,
+        min_length=3,
+        max_length=20,
+        pattern=r"^[a-zA-Z0-9_]+$"
+    )
+    bio: str | None = Field(default=None, max_length=300)
+
+
+class FriendRequestCreate(BaseModel):
+    receiver_id: str = Field(min_length=1, max_length=100)
+
+
 app = FastAPI(
     title="DOKO AI Backend",
     description="DOKO Personal AI Assistant API",
@@ -410,10 +425,339 @@ def update_profile(
     finally:
         connection.close()
 
+# Accept Friend Request
+@app.post("/friends/requests/{request_id}/accept")
+def accept_friend_request(
+    request_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    connection = get_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                UPDATE friend_requests
+                SET status = 'accepted', updated_at = %s
+                WHERE id = %s
+                AND receiver_id = %s
+                AND status = 'pending'
+                RETURNING id
+            """, (
+                datetime.now(timezone.utc).isoformat(),
+                request_id,
+                current_user["id"]
+            ))
+
+            result = cursor.fetchone()
+
+            if not result:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Request not found or already processed"
+                )
+
+        connection.commit()
+        return {"message": "Friend request accepted"}
+
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+# Reject Friend Request
+@app.post("/friends/requests/{request_id}/reject")
+def reject_friend_request(
+    request_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    connection = get_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                UPDATE friend_requests
+                SET status = 'rejected', updated_at = %s
+                WHERE id = %s
+                AND receiver_id = %s
+                AND status = 'pending'
+                RETURNING id
+            """, (
+                datetime.now(timezone.utc).isoformat(),
+                request_id,
+                current_user["id"]
+            ))
+
+            if not cursor.fetchone():
+                raise HTTPException(
+                    status_code=404,
+                    detail="Request not found or already processed"
+                )
+
+        connection.commit()
+        return {"message": "Friend request rejected"}
+
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+# Cancel Sent Friend Request
+@app.delete("/friends/requests/{request_id}")
+def cancel_friend_request(
+    request_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    connection = get_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                UPDATE friend_requests
+                SET status = 'cancelled', updated_at = %s
+                WHERE id = %s
+                AND sender_id = %s
+                AND status = 'pending'
+                RETURNING id
+            """, (
+                datetime.now(timezone.utc).isoformat(),
+                request_id,
+                current_user["id"]
+            ))
+
+            if not cursor.fetchone():
+                raise HTTPException(
+                    status_code=404,
+                    detail="Request not found or already processed"
+                )
+
+        connection.commit()
+        return {"message": "Friend request cancelled"}
+
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+# Get Friends List
+@app.get("/friends")
+def get_friends(
+    current_user: dict = Depends(get_current_user)
+):
+    connection = get_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT u.id, u.name, u.username, u.avatar_url
+                FROM friend_requests fr
+                JOIN users u
+                ON u.id = CASE
+                    WHEN fr.sender_id = %s THEN fr.receiver_id
+                    ELSE fr.sender_id
+                END
+                WHERE (
+                    fr.sender_id = %s OR fr.receiver_id = %s
+                )
+                AND fr.status = 'accepted'
+                ORDER BY u.username
+            """, (
+                current_user["id"],
+                current_user["id"],
+                current_user["id"]
+            ))
+
+            return cursor.fetchall()
+    finally:
+        connection.close()
+
+
+# Remove Friend
+@app.delete("/friends/{friend_id}")
+def remove_friend(
+    friend_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    connection = get_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                UPDATE friend_requests
+                SET status = 'removed', updated_at = %s
+                WHERE status = 'accepted'
+                AND (
+                    (sender_id = %s AND receiver_id = %s)
+                    OR (sender_id = %s AND receiver_id = %s)
+                )
+                RETURNING id
+            """, (
+                datetime.now(timezone.utc).isoformat(),
+                current_user["id"],
+                friend_id,
+                friend_id,
+                current_user["id"]
+            ))
+
+            if not cursor.fetchone():
+                raise HTTPException(status_code=404, detail="Friend not found")
+
+        connection.commit()
+        return {"message": "Friend removed"}
+
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
 @app.on_event("startup")
 def startup_event():
     init_db()
     print("DOKO Database Initialized Successfully!")
+
+# Search People
+@app.get("/users/search")
+def search_users(
+    q: str = "",
+    current_user: dict = Depends(get_current_user)
+):
+    if len(q.strip()) < 2:
+        return []
+
+    connection = get_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT id, name, username, avatar_url
+                FROM users
+                WHERE id <> %s
+                AND (
+                    username ILIKE %s
+                    OR name ILIKE %s
+                )
+                ORDER BY username
+                LIMIT 20
+            """, (
+                current_user["id"],
+                f"%{q.strip()}%",
+               f"%{q.strip()}%",
+            ))
+            return cursor.fetchall()
+    finally:
+        connection.close()
+
+
+# Send Friend Request
+@app.post("/friends/requests", status_code=201)
+def send_friend_request(
+    data: FriendRequestCreate,
+    current_user: dict = Depends(get_current_user)
+):
+    sender_id = current_user["id"]
+    receiver_id = data.receiver_id
+
+    if sender_id == receiver_id:
+        raise HTTPException(status_code=400, detail="Cannot add yourself")
+
+    connection = get_connection()
+
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT id FROM users WHERE id = %s",
+                (receiver_id,)
+            )
+            if not cursor.fetchone():
+                raise HTTPException(status_code=404, detail="User not found")
+
+            cursor.execute("""
+                SELECT id, status FROM friend_requests
+                WHERE (
+                    sender_id = %s AND receiver_id = %s
+                ) OR (
+                    sender_id = %s AND receiver_id = %s
+                )
+                ORDER BY created_at DESC
+            """, (sender_id, receiver_id, receiver_id, sender_id))
+
+            existing = cursor.fetchall()
+
+            if any(row["status"] == "accepted" for row in existing):
+                raise HTTPException(status_code=409, detail="Already friends")
+
+            if any(row["status"] == "pending" for row in existing):
+                raise HTTPException(status_code=409, detail="Request already pending")
+
+            now = datetime.now(timezone.utc).isoformat()
+
+            cursor.execute("""
+                INSERT INTO friend_requests
+                (id, sender_id, receiver_id, status, created_at, updated_at)
+                VALUES (%s, %s, %s, 'pending', %s, %s)
+                RETURNING id, status, created_at
+            """, (
+                str(uuid.uuid4()),
+                sender_id,
+                receiver_id,
+                now,
+                now
+            ))
+
+            result = cursor.fetchone()
+
+        connection.commit()
+        return result
+
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
+# Incoming Friend Requests
+@app.get("/friends/requests/incoming")
+def incoming_friend_requests(
+    current_user: dict = Depends(get_current_user)
+):
+    connection = get_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT fr.id, fr.created_at,
+                       u.id AS user_id, u.name, u.username, u.avatar_url
+                FROM friend_requests fr
+                JOIN users u ON u.id = fr.sender_id
+                WHERE fr.receiver_id = %s
+                AND fr.status = 'pending'
+                ORDER BY fr.created_at DESC
+            """, (current_user["id"],))
+            return cursor.fetchall()
+    finally:
+        connection.close()
+
+
+# Outgoing Friend Requests
+@app.get("/friends/requests/outgoing")
+def outgoing_friend_requests(
+    current_user: dict = Depends(get_current_user)
+):
+    connection = get_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT fr.id, fr.created_at,
+                       u.id AS user_id, u.name, u.username, u.avatar_url
+                FROM friend_requests fr
+                JOIN users u ON u.id = fr.receiver_id
+                WHERE fr.sender_id = %s
+                AND fr.status = 'pending'
+                ORDER BY fr.created_at DESC
+            """, (current_user["id"],))
+            return cursor.fetchall()
+    finally:
+        connection.close()
 
 @app.post("/conversations")
 def create_conversation(
@@ -635,16 +979,6 @@ class UserRegister(BaseModel):
 class UserLogin(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
-
-class UserProfileUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=80)
-    username: str | None = Field(
-        default=None,
-        min_length=3,
-        max_length=20,
-        pattern=r"^[a-zA-Z0-9_]+$"
-    )
-    bio: str | None = Field(default=None, max_length=300)
 
 class TokenResponse(BaseModel):
     access_token: str
