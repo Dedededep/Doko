@@ -49,6 +49,28 @@ def init_db():
                 )
             """)
 
+            # User Profile Fields
+            cursor.execute("""
+                ALTER TABLE users
+                ADD COLUMN IF NOT EXISTS username TEXT
+            """)
+
+            cursor.execute("""
+                ALTER TABLE users
+                ADD COLUMN IF NOT EXISTS bio TEXT NOT NULL DEFAULT ''
+            """)
+
+            cursor.execute("""
+                ALTER TABLE users
+                ADD COLUMN IF NOT EXISTS avatar_url TEXT
+            """)
+
+            cursor.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS users_username_unique
+                ON users (LOWER(username))
+                WHERE username IS NOT NULL
+            """)
+
             # Email Verification Tokens
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS email_verification_tokens (

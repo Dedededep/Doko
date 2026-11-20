@@ -343,6 +343,73 @@ async def get_my_profile(
         "is_verified": current_user["is_verified"]
     }
 
+# Get Full User Profile
+@app.get("/profile")
+def get_profile(current_user: dict = Depends(get_current_user)):
+    connection = get_connection()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT id, name, email, username, bio, avatar_url, created_at
+                FROM users
+                WHERE id = %s
+            """, (current_user["id"],))
+            profile = cursor.fetchone()
+
+        if not profile:
+            raise HTTPException(status_code=404, detail="Profile not found")
+
+        return profile
+    finally:
+        connection.close()
+
+
+# Update User Profile
+@app.patch("/profile")
+def update_profile(
+    data: UserProfileUpdate,
+    current_user: dict = Depends(get_current_user)
+):
+    updates = data.model_dump(exclude_unset=True)
+
+    if not updates:
+        raise HTTPException(status_code=400, detail="No changes provided")
+
+    if "username" in updates and updates["username"] is not None:
+        updates["username"] = updates["username"].lower()
+
+    allowed_fields = {"name", "username", "bio"}
+    if not set(updates).issubset(allowed_fields):
+        raise HTTPException(status_code=400, detail="Invalid profile fields")
+
+    connection = get_connection()
+    try:
+        with connection.cursor() as cursor:
+            for field, value in updates.items():
+                cursor.execute(
+                    f"UPDATE users SET {field} = %s WHERE id = %s",
+                    (value, current_user["id"])
+                )
+
+            cursor.execute("""
+                SELECT id, name, email, username, bio, avatar_url, created_at
+                FROM users
+                WHERE id = %s
+            """, (current_user["id"],))
+            profile = cursor.fetchone()
+
+        connection.commit()
+        return profile
+
+    except Exception as error:
+        connection.rollback()
+        from psycopg.errors import UniqueViolation
+        if isinstance(error, UniqueViolation):
+            raise HTTPException(status_code=409, detail="Username already taken")
+        raise
+    finally:
+        connection.close()
+
 @app.on_event("startup")
 def startup_event():
     init_db()
@@ -568,6 +635,16 @@ class UserRegister(BaseModel):
 class UserLogin(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
+
+class UserProfileUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    username: str | None = Field(
+        default=None,
+        min_length=3,
+        max_length=20,
+        pattern=r"^[a-zA-Z0-9_]+$"
+    )
+    bio: str | None = Field(default=None, max_length=300)
 
 class TokenResponse(BaseModel):
     access_token: str

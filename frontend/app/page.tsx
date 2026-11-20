@@ -523,9 +523,12 @@ if (!token) {
 
     {currentUser ? (
     <>
-      <span className="text-sm text-zinc-300">
-        {currentUser.name}
-      </span>
+     <Link
+  href="/profile"
+  className="text-sm text-zinc-300 hover:text-white cursor-pointer transition"
+>
+  {currentUser.name}
+</Link>
 
       <button
         onClick={() => {
