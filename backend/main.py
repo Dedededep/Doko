@@ -163,7 +163,7 @@ def create_email_verification_token(user_id: str) -> str:
 
     # Remove previous verification tokens
     cursor.execute(
-        "DELETE FROM email_verification_tokens WHERE user_id = ?",
+        "DELETE FROM email_verification_tokens WHERE user_id = %s",
         (user_id,)
     )
 
@@ -175,7 +175,7 @@ def create_email_verification_token(user_id: str) -> str:
             expires_at,
             created_at
         )
-        VALUES (?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s)
     """, (
         token_hash,
         user_id,
@@ -201,7 +201,7 @@ def verify_email_verification_token(token: str) -> bool:
     cursor.execute("""
         SELECT user_id, expires_at, used_at
         FROM email_verification_tokens
-        WHERE token_hash = ?
+        WHERE token_hash = %s
     """, (token_hash,))
 
     verification = cursor.fetchone()
@@ -225,13 +225,13 @@ def verify_email_verification_token(token: str) -> bool:
     cursor.execute("""
         UPDATE users
         SET is_verified = 1
-        WHERE id = ?
+        WHERE id = %s
     """, (verification["user_id"],))
 
     cursor.execute("""
         UPDATE email_verification_tokens
-        SET used_at = ?
-        WHERE token_hash = ?
+        SET used_at = %s
+        WHERE token_hash = %s
     """, (
         datetime.now(timezone.utc).isoformat(),
         token_hash
@@ -269,7 +269,7 @@ def get_current_user(
             """
             SELECT id, name, email, is_verified
             FROM users
-            WHERE id = ?
+            WHERE id = %s
             """,
             (user_id,)
         ).fetchone()
@@ -350,7 +350,7 @@ def create_conversation(
         """
         INSERT INTO conversations
         (id, user_id, title, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s, %s)
         """,
         (
             conversation_id,
@@ -398,7 +398,7 @@ def save_message(
     conversation = connection.execute(
     """
     SELECT id FROM conversations
-    WHERE id = ? AND user_id = ?
+    WHERE id = %s AND user_id = %s
     """,
     (conversation_id, current_user["id"])
 ).fetchone()
@@ -413,7 +413,7 @@ def save_message(
         """
         INSERT INTO messages
         (conversation_id, role, content, created_at)
-        VALUES (?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s)
         """,
         (conversation_id, role, content, now)
     )    # Update Conversation Title and Time
@@ -422,7 +422,7 @@ def save_message(
             """
             SELECT COUNT(*) as total
             FROM messages
-            WHERE conversation_id = ?
+            WHERE conversation_id = %s
             """,
             (conversation_id,)
         ).fetchone()
@@ -435,19 +435,19 @@ def save_message(
             connection.execute(
                 """
                 UPDATE conversations
-                SET title = ?, updated_at = ?
-                WHERE id = ?
+                SET title = %s, updated_at = %s
+                WHERE id = %s
                 """,
                 (title, now, conversation_id)
             )
         else:
             connection.execute(
-                "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                "UPDATE conversations SET updated_at = %s WHERE id = %s",
                 (now, conversation_id)
             )
     else:
         connection.execute(
-            "UPDATE conversations SET updated_at = ? WHERE id = ?",
+            "UPDATE conversations SET updated_at = %s WHERE id = %s",
             (now, conversation_id)
         )
 
@@ -471,7 +471,7 @@ def get_conversations(
         """
         SELECT id, title, created_at, updated_at
         FROM conversations
-        WHERE user_id = ?
+        WHERE user_id = %s
         ORDER BY updated_at DESC
         """,
         (current_user["id"],)
@@ -494,7 +494,7 @@ def get_messages(
     conversation = connection.execute(
         """
         SELECT id FROM conversations
-        WHERE id = ? AND user_id = ?
+        WHERE id = %s AND user_id = %s
         """,
         (conversation_id, current_user["id"])
     ).fetchone()
@@ -510,7 +510,7 @@ def get_messages(
         """
         SELECT id, role, content, created_at
         FROM messages
-        WHERE conversation_id = ?
+        WHERE conversation_id = %s
         ORDER BY id ASC
         """,
         (conversation_id,)
@@ -585,7 +585,7 @@ def register_user(user: UserRegister):
             """
             SELECT id, is_verified
             FROM users
-            WHERE email = ?
+            WHERE email = %s
             """,
             (email,)
         ).fetchone()
@@ -607,8 +607,8 @@ def register_user(user: UserRegister):
             connection.execute(
                 """
                 UPDATE users
-                SET name = ?, password_hash = ?
-                WHERE id = ? AND is_verified = 0
+                SET name = %s, password_hash = %s
+                WHERE id = %s AND is_verified = 0
                 """,
                 (name, hashed_password, user_id)
             )
@@ -625,7 +625,7 @@ def register_user(user: UserRegister):
                 """
                 INSERT INTO users
                 (id, name, email, password_hash, is_verified, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (%s, %s, %s, %s, %s, %s)
                 """,
                 (user_id, name, email, hashed_password, 0, now)
             )
@@ -679,7 +679,7 @@ def login_user(user: UserLogin):
             """
             SELECT id, email, password_hash, is_verified
             FROM users
-            WHERE email = ?
+            WHERE email = %s
             """,
             (email,)
         ).fetchone()
