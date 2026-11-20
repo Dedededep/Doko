@@ -331,6 +331,17 @@ app = FastAPI(
     description="DOKO Personal AI Assistant API",
     version="1.0.0"
 )
+# Get Logged-in User Profile
+@app.get("/me")
+async def get_my_profile(
+    current_user: dict = Depends(get_current_user)
+):
+    return {
+        "id": current_user["id"],
+        "name": current_user["name"],
+        "email": current_user["email"],
+        "is_verified": current_user["is_verified"]
+    }
 
 @app.on_event("startup")
 def startup_event():

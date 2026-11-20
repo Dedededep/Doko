@@ -35,7 +35,44 @@ export default function Home() {
   const [conversationId, setConversationId] = useState<string | null>(null);
 
 const [conversations, setConversations] = useState<Conversation[]>([]);
+const [currentUser, setCurrentUser] = useState<{
+  name: string;
+  email: string;
+} | null>(null);
 
+// Load Logged-in User Profile
+useEffect(() => {
+  async function loadUserProfile() {
+    const token = localStorage.getItem("access_token");
+
+    if (!token) return;
+
+    try {
+      const response = await fetch(API_URL + "/me", {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      if (response.status === 401) {
+        localStorage.removeItem("access_token");
+        return;
+      }
+
+      if (!response.ok) {
+        throw new Error("Failed to load user profile");
+      }
+
+      const user = await response.json();
+      setCurrentUser(user);
+
+    } catch (error) {
+      console.error("User Profile Error:", error);
+    }
+  }
+
+  loadUserProfile();
+}, []);
 
 // Load Conversation History
 useEffect(() => {
@@ -484,19 +521,50 @@ if (!token) {
     Backend Connected
   </span>
 
-  <Link
-    href="/login"
-    className="rounded-lg border border-white/10 px-4 py-2 text-sm text-zinc-300 transition hover:bg-white/10"
-  >
-    Login
-  </Link>
+    {currentUser ? (
+    <>
+      <span className="text-sm text-zinc-300">
+        {currentUser.name}
+      </span>
 
-  <Link
-    href="/signup"
-    className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-violet-500"
-  >
-    Sign Up
-  </Link>
+      <button
+        onClick={() => {
+          localStorage.removeItem("access_token");
+          setCurrentUser(null);
+          setConversationId(null);
+          setMessages([
+            {
+              role: "assistant",
+              content:
+                "Hello! I'm DOKO, your personal AI assistant. I'm ready to help you think, learn, research and get things done. What would you like to work on today?",
+            },
+          ]);
+
+          const savedHistory = localStorage.getItem("guest_conversations");
+          setConversations(savedHistory ? JSON.parse(savedHistory) : []);
+        }}
+        className="rounded-lg border border-white/10 px-4 py-2 text-sm text-zinc-300 transition hover:bg-white/10"
+      >
+        Logout
+      </button>
+    </>
+  ) : (
+    <>
+      <Link
+        href="/login"
+        className="rounded-lg border border-white/10 px-4 py-2 text-sm text-zinc-300 transition hover:bg-white/10"
+      >
+        Login
+      </Link>
+
+      <Link
+        href="/signup"
+        className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-violet-500"
+      >
+        Sign Up
+      </Link>
+    </>
+  )}
 </div>
         </header>
 
