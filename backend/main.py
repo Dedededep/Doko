@@ -13,7 +13,7 @@ from google import genai
 from google.genai import types
 import resend
 import time
-from database import init_db
+from database import init_db, get_connection
 import uuid
 import secrets
 import hashlib
@@ -1150,10 +1150,42 @@ async def home():
 
 @app.get("/health")
 async def health():
-    return {
-        "status": "healthy",
-        "timestamp": datetime.now().isoformat()
-    }
+    connection = None
+
+    try:
+        connection = get_connection()
+
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT
+                    to_regclass('public.users') AS users,
+                    to_regclass('public.conversations') AS conversations,
+                    to_regclass('public.messages') AS messages,
+                    to_regclass('public.friend_requests') AS friend_requests
+            """)
+            tables = cursor.fetchone()
+
+        database_ok = all(tables.values())
+
+        return {
+            "status": "healthy" if database_ok else "degraded",
+            "database": "connected",
+            "tables": {
+                key: value is not None
+                for key, value in tables.items()
+            },
+            "timestamp": datetime.now().isoformat()
+        }
+
+    except Exception:
+        return {
+            "status": "unhealthy",
+            "database": "disconnected"
+        }
+
+    finally:
+        if connection:
+            connection.close()
 
 
 @app.post("/chat", response_model=ChatResponse)
